@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Demuxor — Separador de pistas</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <div>
+        <h1>Demuxor</h1>
+        <p class="subtitle">Modelo <code>htdemucs_6s</code> — separa cada canción en hasta 5 pistas MP3 (con voz separada)</p>
+      </div>
+      <div id="device-badge" class="badge badge-neutral">Detectando hardware...</div>
+    </header>
+
+    <section class="panel" aria-label="Configuración">
+      <div class="field-group">
+        <label for="input-dir">Carpeta de canciones (entrada)</label>
+        <div class="input-row">
+          <input
+            id="input-dir"
+            type="text"
+            placeholder="/ruta/a/tus/canciones"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <button id="btn-browse-input" type="button" class="btn btn-secondary">Explorar...</button>
+          <button id="btn-scan" type="button" class="btn btn-secondary">Escanear</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label for="output-dir">Carpeta de salida (opcional)</label>
+        <div class="input-row">
+          <input
+            id="output-dir"
+            type="text"
+            placeholder="Mismo directorio de entrada"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <button id="btn-browse-output" type="button" class="btn btn-secondary">Explorar...</button>
+        </div>
+        <p class="hint">Cada canción creará su propia subcarpeta con su nombre y las pistas MP3 dentro.</p>
+      </div>
+
+      <div class="options-grid">
+        <label class="checkbox-label">
+          <input id="include-guitar" type="checkbox" checked>
+          <span>Incluir Guitarra original (<code>guitarra.mp3</code>)</span>
+        </label>
+
+        <label class="checkbox-label">
+          <input id="skip-existing" type="checkbox" checked>
+          <span>Omitir canciones ya separadas</span>
+        </label>
+
+        <label class="select-label" for="bitrate">
+          <span>Calidad MP3</span>
+          <select id="bitrate">
+            <option value="320k" selected>320 kbps</option>
+            <option value="256k">256 kbps</option>
+            <option value="192k">192 kbps</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="tracks-summary">
+        <span class="track-chip">bateria.mp3</span>
+        <span class="track-chip">bajo.mp3</span>
+        <span class="track-chip">teclados_otros.mp3</span>
+        <span class="track-chip">voz.mp3</span>
+        <span id="guitar-chip" class="track-chip">guitarra.mp3</span>
+      </div>
+
+      <div class="actions-row">
+        <button id="btn-start" type="button" class="btn btn-primary">Separar canciones</button>
+        <button id="btn-cancel" type="button" class="btn btn-danger" disabled>Cancelar</button>
+      </div>
+
+      <p id="form-error" class="error-banner" role="alert" hidden></p>
+    </section>
+
+    <section class="panel" aria-label="Progreso y canciones">
+      <div class="progress-header">
+        <h2 id="status-title">Estado</h2>
+        <span id="progress-counter" class="counter">0 / 0</span>
+      </div>
+
+      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+
+      <p id="status-message" class="status-message">Selecciona una carpeta y pulsa «Escanear» o «Separar canciones».</p>
+
+      <div class="table-wrapper">
+        <table class="songs-table">
+          <thead>
+            <tr>
+              <th>Canción</th>
+              <th>Carpeta / detalle</th>
+              <th>Estado</th>
+            </tr>
+          </thead>
+          <tbody id="songs-tbody">
+            <tr class="empty-row">
+              <td colspan="3">Sin canciones cargadas todavía.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <details class="logs-details">
+        <summary>Ver registro de actividad</summary>
+        <pre id="logs-output" class="logs-output"></pre>
+      </details>
+    </section>
+  </main>
+
+  <dialog id="folder-dialog" class="modal">
+    <div class="modal-header">
+      <h3 id="modal-title">Seleccionar carpeta</h3>
+      <button id="btn-modal-close" type="button" class="btn btn-secondary btn-small">Cerrar</button>
+    </div>
+
+    <div class="modal-path-row">
+      <button id="btn-modal-up" type="button" class="btn btn-secondary btn-small">Subir (..)</button>
+      <code id="modal-current-path" class="modal-path"></code>
+    </div>
+
+    <p id="modal-error" class="error-banner" role="alert" hidden></p>
+    <ul id="modal-list" class="folder-list"></ul>
+
+    <div class="modal-footer">
+      <button id="btn-modal-select" type="button" class="btn btn-primary">Seleccionar esta carpeta</button>
+    </div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

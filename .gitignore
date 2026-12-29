@@ -1,0 +1,32 @@
+# Entorno virtual y cachés de Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Metadatos locales de herramientas y memoria
+.projectmem/
+.codegraph/
+
+# Secretos y variables de entorno
+.env
+.env.*
+*.pem
+*.key
+
+# Archivos de audio y carpetas locales de canciones
+*.mp3
+*.flac
+*.wav
+*.m4a
+*.aac
+*.ogg
+*.opus
+*.wma
+*.aiff
+*.aif
+*.m3u
+canciones/
+canciones-sucio/
+carpeta2/
+old/
