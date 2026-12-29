@@ -14,8 +14,17 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
+from karaoke import (
+    DEFAULT_BACKGROUND,
+    STEM_FILENAMES,
+    VALID_LYRICS_SOURCES,
+    is_stem_folder,
+    process_karaoke_directory,
+    resolve_karaoke_targets,
+)
 from separator import (
     DEFAULT_MODEL,
+    SUPPORTED_EXTENSIONS,
     VALID_BITRATES,
     get_device_info,
     list_audio_files,
@@ -44,12 +53,15 @@ class JobState:
         self._worker: threading.Thread | None = None
         self._state: dict[str, Any] = {
             "status": "idle",
+            "mode": "stems",
             "message": "Listo para separar canciones.",
             "input_dir": "",
             "output_dir": "",
             "include_guitar": True,
             "bitrate": "320k",
             "skip_existing": True,
+            "background_path": str(DEFAULT_BACKGROUND),
+            "lyrics_source": "auto",
             "total": 0,
             "completed": 0,
             "skipped": 0,
@@ -83,21 +95,28 @@ class JobState:
         include_guitar: bool,
         bitrate: str,
         skip_existing: bool,
+        mode: str = "stems",
+        background_path: str = "",
+        lyrics_source: str = "auto",
     ) -> tuple[bool, str]:
         """Inicia un trabajo en segundo plano si no hay otro ejecutándose."""
         with self._lock:
             if self._worker is not None and self._worker.is_alive():
                 return False, "Ya hay un proceso de separación en curso."
 
+            effective_bg = background_path or str(DEFAULT_BACKGROUND)
             self._cancel_event = threading.Event()
             self._state = {
                 "status": "starting",
+                "mode": mode,
                 "message": "Preparando lista de canciones...",
                 "input_dir": input_dir,
                 "output_dir": output_dir or input_dir,
                 "include_guitar": include_guitar,
                 "bitrate": bitrate,
                 "skip_existing": skip_existing,
+                "background_path": effective_bg,
+                "lyrics_source": lyrics_source,
                 "total": 0,
                 "completed": 0,
                 "skipped": 0,
@@ -108,11 +127,21 @@ class JobState:
                 "logs": [],
                 "error": None,
             }
-            self._append_log(f"Iniciando trabajo en: {input_dir}")
+            mode_label = "karaoke" if mode == "karaoke" else "pistas MP3"
+            self._append_log(f"Iniciando trabajo ({mode_label}) en: {input_dir}")
 
             self._worker = threading.Thread(
                 target=self._run_job,
-                args=(input_dir, output_dir, include_guitar, bitrate, skip_existing),
+                args=(
+                    input_dir,
+                    output_dir,
+                    include_guitar,
+                    bitrate,
+                    skip_existing,
+                    mode,
+                    effective_bg,
+                    lyrics_source,
+                ),
                 daemon=True,
             )
             self._worker.start()
@@ -159,9 +188,18 @@ class JobState:
                 song_name = event["name"]
                 self._state["status"] = "running"
                 self._state["active_song"] = song_name
-                self._state["message"] = f"Separando ({index + 1}/{self._state['total']}): {song_name}"
+                action = "Karaoke" if self._state["mode"] == "karaoke" else "Separando"
+                self._state["message"] = f"{action} ({index + 1}/{self._state['total']}): {song_name}"
                 self._state["songs"][index]["status"] = "procesando"
                 self._append_log(self._state["message"])
+
+            elif event_type == "song_step":
+                index = event["index"]
+                step_text = str(event["step"])
+                self._state["message"] = (
+                    f"({index + 1}/{self._state['total']}) {event['name']} — {step_text}"
+                )
+                self._append_log(f"  {event['name']}: {step_text}")
 
             elif event_type == "song_done":
                 index = event["index"]
@@ -213,18 +251,33 @@ class JobState:
         include_guitar: bool,
         bitrate: str,
         skip_existing: bool,
+        mode: str,
+        background_path: str,
+        lyrics_source: str,
     ) -> None:
         """Ejecuta el procesamiento por lotes y captura errores no controlados."""
         try:
-            process_directory(
-                input_dir=input_dir,
-                output_dir=output_dir or None,
-                include_guitar=include_guitar,
-                bitrate=bitrate,
-                skip_existing=skip_existing,
-                cancel_event=self._cancel_event,
-                on_event=self._handle_event,
-            )
+            if mode == "karaoke":
+                process_karaoke_directory(
+                    input_dir=input_dir,
+                    output_dir=output_dir or None,
+                    background_path=background_path,
+                    bitrate=bitrate,
+                    skip_existing=skip_existing,
+                    lyrics_source=lyrics_source,
+                    cancel_event=self._cancel_event,
+                    on_event=self._handle_event,
+                )
+            else:
+                process_directory(
+                    input_dir=input_dir,
+                    output_dir=output_dir or None,
+                    include_guitar=include_guitar,
+                    bitrate=bitrate,
+                    skip_existing=skip_existing,
+                    cancel_event=self._cancel_event,
+                    on_event=self._handle_event,
+                )
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 self._state["status"] = "error"
@@ -237,22 +290,32 @@ class JobState:
 JOB_STATE = JobState()
 
 
-def list_subdirectories(target_dir: str) -> dict[str, Any]:
-    """Devuelve la ruta actual, la carpeta padre y subcarpetas no ocultas."""
+def list_subdirectories(target_dir: str, include_files: bool = False) -> dict[str, Any]:
+    """Devuelve la ruta actual, la carpeta padre, subcarpetas y opcionalmente archivos de audio."""
     raw_path = target_dir.strip() if target_dir else ""
     current = Path(raw_path).expanduser() if raw_path else Path.home()
     resolved = current.resolve()
+    if resolved.is_file():
+        resolved = resolved.parent
 
     if not resolved.exists() or not resolved.is_dir():
         raise FileNotFoundError(f"La carpeta no existe o no es válida: {resolved}")
 
     entries: list[dict[str, str]] = []
+    files: list[dict[str, str]] = []
     for child in sorted(resolved.iterdir(), key=lambda path: path.name.lower()):
         if child.name.startswith("."):
             continue
         try:
             if child.is_dir():
                 entries.append({"name": child.name, "path": str(child)})
+            elif (
+                include_files
+                and child.is_file()
+                and child.suffix.lower() in SUPPORTED_EXTENSIONS
+                and child.name.lower() not in STEM_FILENAMES
+            ):
+                files.append({"name": child.name, "path": str(child)})
         except OSError:
             continue
 
@@ -261,6 +324,7 @@ def list_subdirectories(target_dir: str) -> dict[str, Any]:
         "current": str(resolved),
         "parent": parent,
         "directories": entries,
+        "files": files,
     }
 
 
@@ -334,13 +398,17 @@ class DemuxorHandler(BaseHTTPRequestHandler):
             info = get_device_info()
             info["model"] = DEFAULT_MODEL
             info["bitrates"] = list(VALID_BITRATES)
+            info["default_background"] = str(DEFAULT_BACKGROUND)
+            info["background_exists"] = DEFAULT_BACKGROUND.is_file()
+            info["lyrics_sources"] = list(VALID_LYRICS_SOURCES)
             self._send_json(info)
             return
 
         if route == "/api/browse":
             target = params.get("dir", [""])[0]
+            include_files = params.get("include_files", ["0"])[0] == "1"
             try:
-                result = list_subdirectories(target)
+                result = list_subdirectories(target, include_files=include_files)
                 self._send_json(result)
             except FileNotFoundError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
@@ -353,19 +421,47 @@ class DemuxorHandler(BaseHTTPRequestHandler):
 
         if route == "/api/scan":
             target = params.get("dir", [""])[0].strip()
+            mode = params.get("mode", ["stems"])[0].strip()
             if not target:
                 self._send_json(
-                    {"error": "Debes indicar una carpeta de entrada."},
+                    {"error": "Debes indicar una carpeta o archivo de entrada."},
                     status=HTTPStatus.BAD_REQUEST,
                 )
                 return
             try:
                 resolved = Path(target).expanduser().resolve()
-                audio_files = list_audio_files(resolved)
-                files_payload = [
-                    {"name": path.name, "size_bytes": path.stat().st_size}
-                    for path in audio_files
-                ]
+                if resolved.is_file():
+                    if resolved.suffix.lower() not in SUPPORTED_EXTENSIONS:
+                        self._send_json(
+                            {"error": f"Formato no compatible: {resolved.name}"},
+                            status=HTTPStatus.BAD_REQUEST,
+                        )
+                        return
+                    files_payload = [
+                        {"name": resolved.name, "size_bytes": resolved.stat().st_size}
+                    ]
+                elif mode == "karaoke" and is_stem_folder(resolved):
+                    total_bytes = sum(
+                        p.stat().st_size
+                        for p in resolved.iterdir()
+                        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+                    )
+                    files_payload = [
+                        {
+                            "name": f"{resolved.name} (carpeta de pistas -> 1 karaoke)",
+                            "size_bytes": total_bytes,
+                        }
+                    ]
+                else:
+                    audio_files = list_audio_files(resolved)
+                    if mode == "karaoke":
+                        audio_files = [
+                            p for p in audio_files if p.name.lower() not in STEM_FILENAMES
+                        ]
+                    files_payload = [
+                        {"name": path.name, "size_bytes": path.stat().st_size}
+                        for path in audio_files
+                    ]
                 self._send_json(
                     {
                         "dir": str(resolved),
@@ -399,12 +495,21 @@ class DemuxorHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
 
+            mode = str(body.get("mode", "stems")).strip()
             input_dir = str(body.get("input_dir", "")).strip()
             output_dir = str(body.get("output_dir", "")).strip()
             include_guitar = bool(body.get("include_guitar", True))
             bitrate = str(body.get("bitrate", "320k")).strip()
             skip_existing = bool(body.get("skip_existing", True))
+            background_path = str(body.get("background_path", str(DEFAULT_BACKGROUND))).strip()
+            lyrics_source = str(body.get("lyrics_source", "auto")).strip()
 
+            if mode not in ("stems", "karaoke"):
+                self._send_json(
+                    {"error": "Modo inválido. Usa 'stems' o 'karaoke'."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
             if not input_dir:
                 self._send_json(
                     {"error": "La carpeta de entrada es obligatoria."},
@@ -417,17 +522,37 @@ class DemuxorHandler(BaseHTTPRequestHandler):
                     status=HTTPStatus.BAD_REQUEST,
                 )
                 return
+            if mode == "karaoke":
+                if lyrics_source not in VALID_LYRICS_SOURCES:
+                    self._send_json(
+                        {"error": f"Origen de letra inválido. Usa uno de: {', '.join(VALID_LYRICS_SOURCES)}."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                resolved_bg = Path(background_path).expanduser().resolve()
+                if not resolved_bg.is_file():
+                    self._send_json(
+                        {"error": f"No se encontró la imagen de fondo: {resolved_bg}"},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                background_path = str(resolved_bg)
 
             try:
                 resolved_input = Path(input_dir).expanduser().resolve()
-                audio_files = list_audio_files(resolved_input)
-            except (FileNotFoundError, NotADirectoryError) as exc:
+                if mode == "karaoke":
+                    targets = resolve_karaoke_targets(resolved_input)
+                    has_items = bool(targets)
+                else:
+                    audio_files = list_audio_files(resolved_input)
+                    has_items = bool(audio_files)
+            except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
 
-            if not audio_files:
+            if not has_items:
                 self._send_json(
-                    {"error": "No se encontraron archivos de audio compatibles en esa carpeta."},
+                    {"error": "No se encontraron canciones compatibles en esa ruta."},
                     status=HTTPStatus.BAD_REQUEST,
                 )
                 return
@@ -439,6 +564,9 @@ class DemuxorHandler(BaseHTTPRequestHandler):
                 include_guitar=include_guitar,
                 bitrate=bitrate,
                 skip_existing=skip_existing,
+                mode=mode,
+                background_path=background_path,
+                lyrics_source=lyrics_source,
             )
             if not started:
                 self._send_json({"error": message}, status=HTTPStatus.CONFLICT)

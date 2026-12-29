@@ -140,6 +140,45 @@ button:focus-visible {
   outline-offset: 1px;
 }
 
+.mode-switch {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mode-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mode-option:has(input:checked) {
+  border-color: var(--accent);
+  background: rgba(76, 141, 255, 0.16);
+}
+
+.mode-option input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+.karaoke-options {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
 .hint {
   margin: 6px 0 0;
   font-size: 0.84rem;
@@ -452,6 +491,10 @@ button:focus-visible {
   padding: 9px 12px;
   font-size: 0.92rem;
   cursor: pointer;
+}
+
+.folder-item-file {
+  color: #8cc9ff;
 }
 
 .folder-item:hover {

@@ -56,6 +56,30 @@ function formatBytes(bytes) {
 }
 
 /**
+ * Devuelve el modo de trabajo seleccionado ("stems" o "karaoke").
+ * @returns {string} Modo actual.
+ */
+function getSelectedMode() {
+  const checked = document.querySelector('input[name="job-mode"]:checked');
+  return checked ? checked.value : "stems";
+}
+
+/**
+ * Muestra u oculta controles y etiquetas según el modo activo (pistas o karaoke).
+ */
+function syncModeUI() {
+  const isKaraoke = getSelectedMode() === "karaoke";
+  elements.karaokeOptions.hidden = !isKaraoke;
+  elements.karaokeSummary.hidden = !isKaraoke;
+  elements.stemsSummary.hidden = isKaraoke;
+  elements.guitarOptionLabel.hidden = isKaraoke;
+  elements.inputDirLabel.textContent = isKaraoke
+    ? "Carpeta de canciones o archivo de audio (entrada)"
+    : "Carpeta de canciones (entrada)";
+  elements.btnStart.textContent = isKaraoke ? "Generar videoclips karaoke" : "Separar canciones";
+}
+
+/**
  * Actualiza el indicador visual de la pista de guitarra según la casilla.
  */
 function syncGuitarChip() {
@@ -75,6 +99,9 @@ async function loadSystemInfo() {
     } else {
       elements.deviceBadge.textContent = "CPU (sin CUDA)";
       elements.deviceBadge.className = "badge badge-cpu";
+    }
+    if (info.default_background && !elements.backgroundPath.value.trim()) {
+      elements.backgroundPath.value = info.default_background;
     }
   } catch (error) {
     elements.deviceBadge.textContent = "Hardware desconocido";
@@ -135,7 +162,10 @@ async function scanInputDirectory() {
   }
 
   try {
-    const data = await apiRequest(`/api/scan?dir=${encodeURIComponent(inputDir)}`);
+    const mode = getSelectedMode();
+    const data = await apiRequest(
+      `/api/scan?dir=${encodeURIComponent(inputDir)}&mode=${encodeURIComponent(mode)}`
+    );
     elements.inputDir.value = data.dir;
     elements.progressCounter.textContent = `0 / ${data.count}`;
     elements.progressFill.style.width = "0%";
@@ -165,12 +195,16 @@ async function startSeparation() {
     return;
   }
 
+  const mode = getSelectedMode();
   const payload = {
+    mode,
     input_dir: inputDir,
     output_dir: elements.outputDir.value.trim(),
     include_guitar: elements.includeGuitar.checked,
     bitrate: elements.bitrate.value,
     skip_existing: elements.skipExisting.checked,
+    background_path: elements.backgroundPath.value.trim(),
+    lyrics_source: elements.lyricsSource.value,
   };
 
   try {
@@ -292,7 +326,11 @@ async function openFolderModal(targetInputId, title) {
 async function loadFolderEntries(dirPath) {
   elements.modalError.hidden = true;
   try {
-    const data = await apiRequest(`/api/browse?dir=${encodeURIComponent(dirPath)}`);
+    const includeFiles =
+      state.modalTargetInputId === "input-dir" && getSelectedMode() === "karaoke" ? "1" : "0";
+    const data = await apiRequest(
+      `/api/browse?dir=${encodeURIComponent(dirPath)}&include_files=${includeFiles}`
+    );
     state.modalCurrentPath = data.current;
     state.modalParentPath = data.parent;
 
@@ -300,10 +338,11 @@ async function loadFolderEntries(dirPath) {
     elements.btnModalUp.disabled = !data.parent;
     elements.modalList.textContent = "";
 
-    if (!data.directories.length) {
+    const files = includeFiles === "1" ? data.files || [] : [];
+    if (!data.directories.length && !files.length) {
       const emptyItem = document.createElement("li");
       emptyItem.className = "folder-empty";
-      emptyItem.textContent = "No hay subcarpetas aquí.";
+      emptyItem.textContent = "No hay subcarpetas ni audios compatibles aquí.";
       elements.modalList.appendChild(emptyItem);
       return;
     }
@@ -318,10 +357,36 @@ async function loadFolderEntries(dirPath) {
       li.appendChild(button);
       elements.modalList.appendChild(li);
     }
+
+    for (const file of files) {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "folder-item folder-item-file";
+      button.textContent = `♪ ${file.name}`;
+      button.addEventListener("click", () => selectAudioFile(file.path));
+      li.appendChild(button);
+      elements.modalList.appendChild(li);
+    }
   } catch (error) {
     elements.modalError.textContent = error.message;
     elements.modalError.hidden = false;
   }
+}
+
+/**
+ * Selecciona un único archivo de audio desde el diálogo y lo previsualiza.
+ * @param {string} filePath - Ruta absoluta del archivo de audio elegido.
+ */
+function selectAudioFile(filePath) {
+  if (state.modalTargetInputId) {
+    const input = document.getElementById(state.modalTargetInputId);
+    input.value = filePath;
+    if (state.modalTargetInputId === "input-dir") {
+      scanInputDirectory();
+    }
+  }
+  elements.folderDialog.close();
 }
 
 /**
@@ -344,11 +409,19 @@ function selectCurrentFolder() {
 function initApp() {
   elements.deviceBadge = document.getElementById("device-badge");
   elements.inputDir = document.getElementById("input-dir");
+  elements.inputDirLabel = document.getElementById("input-dir-label");
   elements.outputDir = document.getElementById("output-dir");
   elements.includeGuitar = document.getElementById("include-guitar");
+  elements.guitarOptionLabel = document.getElementById("guitar-option-label");
   elements.skipExisting = document.getElementById("skip-existing");
   elements.bitrate = document.getElementById("bitrate");
   elements.guitarChip = document.getElementById("guitar-chip");
+  elements.karaokeOptions = document.getElementById("karaoke-options");
+  elements.backgroundPath = document.getElementById("background-path");
+  elements.lyricsSource = document.getElementById("lyrics-source");
+  elements.stemsSummary = document.getElementById("stems-summary");
+  elements.karaokeSummary = document.getElementById("karaoke-summary");
+  elements.modeRadios = document.querySelectorAll('input[name="job-mode"]');
   elements.btnBrowseInput = document.getElementById("btn-browse-input");
   elements.btnBrowseOutput = document.getElementById("btn-browse-output");
   elements.btnScan = document.getElementById("btn-scan");
@@ -371,6 +444,9 @@ function initApp() {
   elements.btnModalSelect = document.getElementById("btn-modal-select");
 
   elements.includeGuitar.addEventListener("change", syncGuitarChip);
+  for (const radio of elements.modeRadios) {
+    radio.addEventListener("change", syncModeUI);
+  }
   elements.btnScan.addEventListener("click", scanInputDirectory);
   elements.btnStart.addEventListener("click", startSeparation);
   elements.btnCancel.addEventListener("click", cancelSeparation);
@@ -388,6 +464,7 @@ function initApp() {
   elements.btnModalClose.addEventListener("click", () => elements.folderDialog.close());
   elements.btnModalSelect.addEventListener("click", selectCurrentFolder);
 
+  syncModeUI();
   syncGuitarChip();
   loadSystemInfo();
   pollStatus().then(() => {

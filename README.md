@@ -12,6 +12,14 @@ Escanea el nivel superior de una carpeta de entrada y, para cada canción, crea 
 - `voz.mp3` — pista `vocals`
 - `guitarra.mp3` — pista `guitar` (opcional, activada por defecto)
 
+### Modo videoclip karaoke (MP4 + SRT)
+
+Para cada canción sigue este orden estricto dentro de su subcarpeta:
+
+1. **Letra sincronizada (`letra.srt`)**: busca la letra en **LRCLIB**; si no hay coincidencia o se elige modo local, transcribe con **faster-whisper** siempre en el idioma original de la canción (sin traducir).
+2. **Audio sin voz (`instrumental.mp3`)**: usa Demucs `htdemucs` para aislar únicamente la voz y restarla del audio original (`original - vocals`), sin separar todos los instrumentos.
+3. **Videoclip (`karaoke.mp4`)**: genera un vídeo H.264 1920×1080 + AAC usando `instrumental.mp3`, los subtítulos incrustados de `letra.srt` y la imagen fija `fondo.jpg`.
+
 Características principales:
 
 - **Formatos de entrada compatibles**: `.mp3`, `.wav`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`, `.wma`, `.aiff`, `.aif`.
@@ -23,10 +31,11 @@ Características principales:
 ## Estructura del proyecto
 
 - `separator.py`: motor Demucs `htdemucs_6s`, E/S con `ffmpeg`, procesamiento por lotes y CLI.
+- `karaoke.py`: pipeline de videoclips karaoke (`letra.srt`, `instrumental.mp3`, `karaoke.mp4`) y CLI.
 - `app.py`: servidor HTTP local (`127.0.0.1:8765`) con API JSON y selector de carpetas.
 - `web/`: interfaz web en HTML, CSS y JavaScript puros (`index.html`, `style.css`, `app.js`).
-- `run.sh`: lanzador para Linux/macOS (interfaz web por defecto o CLI con `--cli`).
-- `test_separator.py`: pruebas unitarias y de endpoints HTTP.
+- `run.sh`: lanzador para Linux/macOS (interfaz web por defecto, `--cli` para pistas o `--karaoke` para videoclips).
+- `test_separator.py` y `test_karaoke.py`: pruebas unitarias y de endpoints HTTP.
 
 ## Cómo ejecutarlo en este equipo
 
@@ -65,10 +74,22 @@ Opciones disponibles en CLI:
 | `--overwrite` | Reprocesa canciones aunque ya tengan sus archivos MP3. |
 | `--device` | Dispositivo de inferencia: `auto`, `cuda` o `cpu` (por defecto `auto`). |
 
+### Modo karaoke (CLI)
+
+```bash
+./run.sh --karaoke /ruta/a/las/canciones
+```
+
+Ejemplo con opciones:
+
+```bash
+./run.sh --karaoke /ruta/a/las/canciones -o /salida -b fondo.jpg --lyrics-source auto --whisper-model small --language es --overwrite
+```
+
 ### Ejecutar pruebas
 
 ```bash
-.venv/bin/python test_separator.py -v
+.venv/bin/python test_separator.py -v && .venv/bin/python test_karaoke.py -v
 ```
 
 ## Cómo instalarlo y usarlo en otro equipo
@@ -89,7 +110,7 @@ Con `uv`:
 
 ```bash
 uv venv .venv --python 3.12
-uv pip install --python .venv/bin/python demucs numpy
+uv pip install --python .venv/bin/python demucs numpy faster-whisper
 chmod +x run.sh
 ```
 
@@ -97,7 +118,7 @@ Alternativa con `python3` y `pip`:
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install demucs numpy
+.venv/bin/python -m pip install demucs numpy faster-whisper
 chmod +x run.sh
 ```
 
@@ -109,14 +130,14 @@ Con `uv`:
 
 ```powershell
 uv venv .venv --python 3.12
-uv pip install --python .venv\Scripts\python.exe demucs numpy
+uv pip install --python .venv\Scripts\python.exe demucs numpy faster-whisper
 ```
 
 Alternativa con `python` y `pip`:
 
 ```powershell
 py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install demucs numpy
+.venv\Scripts\python.exe -m pip install demucs numpy faster-whisper
 ```
 
 ### 5. Ejecución en el nuevo equipo
@@ -126,6 +147,7 @@ py -3.12 -m venv .venv
 ```bash
 ./run.sh
 ./run.sh --cli /ruta/a/las/canciones
+./run.sh --karaoke /ruta/a/las/canciones
 ```
 
 **Windows (PowerShell):**
@@ -133,6 +155,7 @@ py -3.12 -m venv .venv
 ```powershell
 .venv\Scripts\python.exe app.py
 .venv\Scripts\python.exe separator.py C:\ruta\a\las\canciones
+.venv\Scripts\python.exe karaoke.py C:\ruta\a\las\canciones
 ```
 
 ### Notas importantes

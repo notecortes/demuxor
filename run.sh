@@ -14,4 +14,9 @@ if [[ "${1:-}" == "--cli" ]]; then
   exec "${PYTHON_BIN}" "${SCRIPT_DIR}/separator.py" "$@"
 fi
 
+if [[ "${1:-}" == "--karaoke" ]]; then
+  shift
+  exec "${PYTHON_BIN}" "${SCRIPT_DIR}/karaoke.py" "$@"
+fi
+
 exec "${PYTHON_BIN}" "${SCRIPT_DIR}/app.py" "$@"

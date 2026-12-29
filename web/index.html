@@ -17,8 +17,19 @@
     </header>
 
     <section class="panel" aria-label="Configuración">
+      <div class="mode-switch" role="radiogroup" aria-label="Modo de trabajo">
+        <label class="mode-option">
+          <input type="radio" name="job-mode" value="stems" checked>
+          <span>Separar en pistas MP3</span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="job-mode" value="karaoke">
+          <span>Videoclip Karaoke (MP4 + SRT)</span>
+        </label>
+      </div>
+
       <div class="field-group">
-        <label for="input-dir">Carpeta de canciones (entrada)</label>
+        <label id="input-dir-label" for="input-dir">Carpeta de canciones (entrada)</label>
         <div class="input-row">
           <input
             id="input-dir"
@@ -47,15 +58,38 @@
         <p class="hint">Cada canción creará su propia subcarpeta con su nombre y las pistas MP3 dentro.</p>
       </div>
 
+      <div id="karaoke-options" class="karaoke-options" hidden>
+        <div class="field-group">
+          <label for="background-path">Imagen de fondo fija</label>
+          <input
+            id="background-path"
+            type="text"
+            placeholder="fondo.jpg"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <p class="hint">Orden por canción: 1) Obtener <code>letra.srt</code>, 2) Quitar voces (<code>instrumental.mp3</code>), 3) Generar <code>karaoke.mp4</code>.</p>
+        </div>
+
+        <label class="select-label" for="lyrics-source">
+          <span>Origen de letra</span>
+          <select id="lyrics-source">
+            <option value="auto" selected>Automático (LRCLIB + Whisper local)</option>
+            <option value="whisper">Solo Whisper local</option>
+            <option value="lrclib">Solo LRCLIB online</option>
+          </select>
+        </label>
+      </div>
+
       <div class="options-grid">
-        <label class="checkbox-label">
+        <label id="guitar-option-label" class="checkbox-label">
           <input id="include-guitar" type="checkbox" checked>
           <span>Incluir Guitarra original (<code>guitarra.mp3</code>)</span>
         </label>
 
         <label class="checkbox-label">
           <input id="skip-existing" type="checkbox" checked>
-          <span>Omitir canciones ya separadas</span>
+          <span>Omitir canciones ya procesadas</span>
         </label>
 
         <label class="select-label" for="bitrate">
@@ -68,12 +102,18 @@
         </label>
       </div>
 
-      <div class="tracks-summary">
+      <div id="stems-summary" class="tracks-summary">
         <span class="track-chip">bateria.mp3</span>
         <span class="track-chip">bajo.mp3</span>
         <span class="track-chip">teclados_otros.mp3</span>
         <span class="track-chip">voz.mp3</span>
         <span id="guitar-chip" class="track-chip">guitarra.mp3</span>
+      </div>
+
+      <div id="karaoke-summary" class="tracks-summary" hidden>
+        <span class="track-chip">letra.srt</span>
+        <span class="track-chip">instrumental.mp3</span>
+        <span class="track-chip">karaoke.mp4</span>
       </div>
 
       <div class="actions-row">

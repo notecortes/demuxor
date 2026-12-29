@@ -26,6 +26,8 @@ __pycache__/
 *.aiff
 *.aif
 *.m3u
+*.mp4
+*.srt
 canciones/
 canciones-sucio/
 carpeta2/
