@@ -387,9 +387,42 @@ button:focus-visible {
   letter-spacing: 0.03em;
 }
 
-.pill-pendiente {
+.pill-pendiente,
+.pill-en_cola {
   background: rgba(154, 164, 181, 0.16);
   color: var(--text-muted);
+}
+
+.pill-cancelada {
+  background: rgba(154, 164, 181, 0.12);
+  color: #b7c0d0;
+}
+
+.mode-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.btn-icon {
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.btn-icon:hover {
+  color: #ffb2b9;
+  border-color: rgba(224, 85, 97, 0.55);
 }
 
 .pill-procesando {

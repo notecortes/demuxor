@@ -76,7 +76,7 @@ function syncModeUI() {
   elements.inputDirLabel.textContent = isKaraoke
     ? "Carpeta de canciones o archivo de audio (entrada)"
     : "Carpeta de canciones (entrada)";
-  elements.btnStart.textContent = isKaraoke ? "Generar videoclips karaoke" : "Separar canciones";
+  elements.btnStart.textContent = isKaraoke ? "Encolar videoclips karaoke" : "Encolar canciones";
 }
 
 /**
@@ -110,8 +110,26 @@ async function loadSystemInfo() {
 }
 
 /**
+ * Traduce un estado interno a una etiqueta legible en español.
+ * @param {string} status - Código de estado.
+ * @returns {string} Etiqueta visible.
+ */
+function formatStatusLabel(status) {
+  const labels = {
+    pendiente: "vista previa",
+    en_cola: "en cola",
+    procesando: "procesando",
+    completada: "completada",
+    omitida: "omitida",
+    error: "error",
+    cancelada: "cancelada",
+  };
+  return labels[status] || status;
+}
+
+/**
  * Renderiza la tabla de canciones usando textContent para evitar inyección HTML.
- * @param {Array<{name: string, detail: string, status: string, isError?: boolean}>} rows - Filas a mostrar.
+ * @param {Array<{id?: number, mode?: string, name: string, detail: string, status: string, isError?: boolean}>} rows - Filas a mostrar.
  */
 function renderSongList(rows) {
   elements.songsTbody.textContent = "";
@@ -120,8 +138,8 @@ function renderSongList(rows) {
     const emptyRow = document.createElement("tr");
     emptyRow.className = "empty-row";
     const cell = document.createElement("td");
-    cell.colSpan = 3;
-    cell.textContent = "Sin canciones cargadas todavía.";
+    cell.colSpan = 5;
+    cell.textContent = "Cola vacía. Añade una carpeta o canción arriba.";
     emptyRow.appendChild(cell);
     elements.songsTbody.appendChild(emptyRow);
     return;
@@ -133,6 +151,12 @@ function renderSongList(rows) {
     const nameCell = document.createElement("td");
     nameCell.textContent = row.name;
 
+    const modeCell = document.createElement("td");
+    const modeTag = document.createElement("span");
+    modeTag.className = "mode-tag";
+    modeTag.textContent = row.mode === "karaoke" ? "karaoke" : "pistas";
+    modeCell.appendChild(modeTag);
+
     const detailCell = document.createElement("td");
     detailCell.className = row.isError ? "cell-detail cell-detail-error" : "cell-detail";
     detailCell.textContent = row.detail;
@@ -140,12 +164,25 @@ function renderSongList(rows) {
     const statusCell = document.createElement("td");
     const pill = document.createElement("span");
     pill.className = `pill pill-${row.status}`;
-    pill.textContent = row.status;
+    pill.textContent = formatStatusLabel(row.status);
     statusCell.appendChild(pill);
 
+    const actionCell = document.createElement("td");
+    if (row.id !== undefined && row.status === "en_cola") {
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "btn-icon";
+      removeBtn.title = "Quitar de la cola";
+      removeBtn.textContent = "×";
+      removeBtn.addEventListener("click", () => removeQueuedItem(row.id));
+      actionCell.appendChild(removeBtn);
+    }
+
     tr.appendChild(nameCell);
+    tr.appendChild(modeCell);
     tr.appendChild(detailCell);
     tr.appendChild(statusCell);
+    tr.appendChild(actionCell);
     elements.songsTbody.appendChild(tr);
   }
 }
@@ -157,7 +194,7 @@ async function scanInputDirectory() {
   const inputDir = elements.inputDir.value.trim();
   showFormError("");
   if (!inputDir) {
-    showFormError("Introduce o explora primero una carpeta de entrada.");
+    showFormError("Introduce o explora primero una carpeta o archivo de entrada.");
     return;
   }
 
@@ -167,13 +204,25 @@ async function scanInputDirectory() {
       `/api/scan?dir=${encodeURIComponent(inputDir)}&mode=${encodeURIComponent(mode)}`
     );
     elements.inputDir.value = data.dir;
-    elements.progressCounter.textContent = `0 / ${data.count}`;
+    const statusSnapshot = await apiRequest("/api/status");
+    const hasActiveQueue =
+      statusSnapshot.songs &&
+      statusSnapshot.songs.some((s) => s.status === "en_cola" || s.status === "procesando");
+
+    if (hasActiveQueue) {
+      elements.statusMessage.textContent =
+        `Vista previa: ${data.count} canciones en ${data.dir}. Pulsa «Encolar» para añadirlas a la cola activa.`;
+      return;
+    }
+
+    elements.progressCounter.textContent = `0 / ${data.count} · 0 en cola`;
     elements.progressFill.style.width = "0%";
     elements.statusMessage.textContent = data.count
-      ? `Encontradas ${data.count} canciones en ${data.dir}.`
+      ? `Encontradas ${data.count} canciones en ${data.dir}. Pulsa «Encolar» para iniciar.`
       : `No hay archivos de audio compatibles en ${data.dir}.`;
 
     const rows = data.files.map((file) => ({
+      mode,
       name: file.name,
       detail: formatBytes(file.size_bytes),
       status: "pendiente",
@@ -185,13 +234,13 @@ async function scanInputDirectory() {
 }
 
 /**
- * Envía la solicitud POST /api/start e inicia el sondeo periódico de estado.
+ * Añade todas las canciones de la carpeta o archivo seleccionado a la cola FIFO en vivo.
  */
 async function startSeparation() {
   showFormError("");
   const inputDir = elements.inputDir.value.trim();
   if (!inputDir) {
-    showFormError("Debes seleccionar una carpeta de entrada.");
+    showFormError("Debes seleccionar una carpeta o archivo de entrada.");
     return;
   }
 
@@ -205,16 +254,51 @@ async function startSeparation() {
     skip_existing: elements.skipExisting.checked,
     background_path: elements.backgroundPath.value.trim(),
     lyrics_source: elements.lyricsSource.value,
+    vocal_level: Number(elements.vocalLevel.value),
   };
 
   try {
-    const result = await apiRequest("/api/start", {
+    const result = await apiRequest("/api/queue/add", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     updateJobUI(result.status);
+    if (result.message) {
+      elements.statusMessage.textContent = result.message;
+    }
     startPolling();
+  } catch (error) {
+    showFormError(error.message);
+  }
+}
+
+/**
+ * Quita una canción pendiente de la cola activa.
+ * @param {number} itemId - Identificador del elemento en cola.
+ */
+async function removeQueuedItem(itemId) {
+  showFormError("");
+  try {
+    const result = await apiRequest("/api/queue/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: itemId }),
+    });
+    updateJobUI(result.status);
+  } catch (error) {
+    showFormError(error.message);
+  }
+}
+
+/**
+ * Elimina de la vista los elementos finalizados (completadas, omitidas, errores o canceladas).
+ */
+async function clearFinishedQueue() {
+  showFormError("");
+  try {
+    const result = await apiRequest("/api/queue/clear", { method: "POST" });
+    updateJobUI(result.status);
   } catch (error) {
     showFormError(error.message);
   }
@@ -274,28 +358,42 @@ async function pollStatus() {
  */
 function updateJobUI(snapshot) {
   const isRunning = ACTIVE_STATUSES.has(snapshot.status);
-  elements.btnStart.disabled = isRunning;
-  elements.btnScan.disabled = isRunning;
+  // Mantener habilitados los controles para poder encolar más carpetas en vivo.
+  elements.btnStart.disabled = false;
+  elements.btnScan.disabled = false;
   elements.btnCancel.disabled = !isRunning;
 
   const total = snapshot.total || 0;
   const processed = snapshot.processed || 0;
+  const queued = snapshot.queued || 0;
   const percent = total > 0 ? Math.round((processed / total) * 100) : 0;
 
-  elements.progressCounter.textContent = `${processed} / ${total}`;
+  elements.progressCounter.textContent = `${processed} / ${total} · ${queued} en cola`;
   elements.progressFill.style.width = `${percent}%`;
   const progressBar = elements.progressFill.parentElement;
   progressBar.setAttribute("aria-valuenow", String(percent));
   elements.statusMessage.textContent = snapshot.message || "";
 
   if (snapshot.songs && snapshot.songs.length) {
-    const rows = snapshot.songs.map((song) => ({
-      name: song.name,
-      detail: song.error ? song.error : song.output_dir,
-      status: song.status,
-      isError: Boolean(song.error),
-    }));
+    const rows = snapshot.songs.map((song) => {
+      let detail = song.output_dir;
+      if (song.error) {
+        detail = song.error;
+      } else if (song.status === "procesando" && song.step) {
+        detail = song.step;
+      }
+      return {
+        id: song.id,
+        mode: song.mode,
+        name: song.name,
+        detail,
+        status: song.status,
+        isError: Boolean(song.error),
+      };
+    });
     renderSongList(rows);
+  } else if (snapshot.status === "idle" || snapshot.status === "finished") {
+    renderSongList([]);
   }
 
   elements.logsOutput.textContent = (snapshot.logs || []).join("\n");
@@ -419,6 +517,7 @@ function initApp() {
   elements.karaokeOptions = document.getElementById("karaoke-options");
   elements.backgroundPath = document.getElementById("background-path");
   elements.lyricsSource = document.getElementById("lyrics-source");
+  elements.vocalLevel = document.getElementById("vocal-level");
   elements.stemsSummary = document.getElementById("stems-summary");
   elements.karaokeSummary = document.getElementById("karaoke-summary");
   elements.modeRadios = document.querySelectorAll('input[name="job-mode"]');
@@ -427,6 +526,7 @@ function initApp() {
   elements.btnScan = document.getElementById("btn-scan");
   elements.btnStart = document.getElementById("btn-start");
   elements.btnCancel = document.getElementById("btn-cancel");
+  elements.btnClearQueue = document.getElementById("btn-clear-queue");
   elements.formError = document.getElementById("form-error");
   elements.progressCounter = document.getElementById("progress-counter");
   elements.progressFill = document.getElementById("progress-fill");
@@ -450,6 +550,7 @@ function initApp() {
   elements.btnScan.addEventListener("click", scanInputDirectory);
   elements.btnStart.addEventListener("click", startSeparation);
   elements.btnCancel.addEventListener("click", cancelSeparation);
+  elements.btnClearQueue.addEventListener("click", clearFinishedQueue);
   elements.btnBrowseInput.addEventListener("click", () =>
     openFolderModal("input-dir", "Seleccionar carpeta de entrada")
   );

@@ -7,10 +7,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import torch
 
@@ -18,6 +19,7 @@ from app import create_server
 from karaoke import (
     DEFAULT_BACKGROUND,
     _pick_best_lrclib_candidate,
+    align_cues_with_whisper_words,
     format_ass,
     format_ass_timestamp,
     format_srt,
@@ -121,6 +123,23 @@ class KaraokeTests(unittest.TestCase):
             dir_targets = resolve_karaoke_targets(root)
             self.assertEqual([t["name"] for t in dir_targets], ["Creep (Radiohead).mp3"])
 
+    def test_resolve_karaoke_targets_handles_dir_of_stem_subfolders(self) -> None:
+        """Comprueba respaldo que detecta subcarpetas de pistas cuando no hay audios sueltos."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for song_name in ("Cancion A (Grupo)", "Cancion B (Grupo)"):
+                sub = root / song_name
+                sub.mkdir()
+                (sub / "bajo.mp3").write_bytes(b"a")
+                (sub / "voz.mp3").write_bytes(b"b")
+
+            targets = resolve_karaoke_targets(root)
+            self.assertEqual([t["mode"] for t in targets], ["stem_folder", "stem_folder"])
+            self.assertEqual(
+                [t["name"] for t in targets],
+                ["Cancion A (Grupo)", "Cancion B (Grupo)"],
+            )
+
     def test_transcribe_lyrics_whisper_uses_transcribe_task(self) -> None:
         """Comprueba que Whisper siempre transcribe en idioma original (task='transcribe')."""
         fake_model = MagicMock()
@@ -149,6 +168,75 @@ class KaraokeTests(unittest.TestCase):
         self.assertIn("&H00FFFFFF", ass_text)
         self.assertIn(r"{\kf", ass_text)
         self.assertIn(r"\{world\}", ass_text)
+
+    def test_format_ass_two_line_preview_and_lead_in(self) -> None:
+        """Comprueba aparición anticipada en blanco, vista previa abajo y pausa instrumental."""
+        cues = [
+            (5.0, 7.0, "Primera frase"),
+            (7.5, 10.0, "Segunda frase"),
+            (20.0, 23.0, "Despues de pausa"),
+        ]
+        ass_text = format_ass(cues)
+        # Frase 1 aparece 2.5 s antes en blanco (0:00:02.50 con {\k250}).
+        self.assertIn("Dialogue: 0,0:00:02.50,0:00:07.00,Karaoke,,0,0,0,,{\\k250}{\\kf", ass_text)
+        # Mientras suena la frase 1, abajo se previsualiza la frase 2.
+        self.assertIn(
+            "Dialogue: 0,0:00:02.50,0:00:07.00,KaraokeNext,,0,0,0,,{\\fad(150,100)}Segunda frase",
+            ass_text,
+        )
+        # Cuando toca la frase 2, sube a Karaoke (sin mostrar frase 3 porque hay > 4 s de pausa).
+        self.assertIn("Dialogue: 0,0:00:07.00,0:00:10.00,Karaoke,,0,0,0,,{\\k50}{\\kf", ass_text)
+        self.assertNotIn("KaraokeNext,,0,0,0,,{\\fad(150,100)}Despues de pausa", ass_text)
+        # Tras pausa larga, la frase 3 reaparece 2.5 s antes.
+        self.assertIn("Dialogue: 0,0:00:17.50,0:00:23.00,Karaoke,,0,0,0,,{\\k250}{\\kf", ass_text)
+
+    def test_format_ass_includes_countdown_dots(self) -> None:
+        """Comprueba cuenta atrás ●  ●  ● antes de la primera frase y tras pausa > 3 s."""
+        cues = [
+            (5.0, 7.0, "Primera frase"),
+            (7.5, 9.5, "Pegada"),
+            (16.0, 18.0, "Tras pausa"),
+        ]
+        ass_text = format_ass(cues)
+        self.assertIn("KaraokeCountdown,,0,0,0,,●  ●  ●", ass_text)
+        self.assertIn("KaraokeCountdown,,0,0,0,,●  ●", ass_text)
+        self.assertIn("KaraokeCountdown,,0,0,0,,●", ass_text)
+        # Deben existir 2 bloques de cuenta atrás (inicio + tras pausa) = 6 líneas KaraokeCountdown.
+        countdown_lines = [line for line in ass_text.splitlines() if "KaraokeCountdown,," in line]
+        self.assertEqual(len(countdown_lines), 6)
+
+    def test_align_cues_with_whisper_words(self) -> None:
+        """Comprueba alineación real de palabras LRCLIB con tiempos detectados por Whisper."""
+        cues = [
+            (10.0, 14.0, "When you were here"),
+            (30.0, 32.0, "Unmatched line"),
+        ]
+        whisper_words = [
+            (10.2, 10.6, "When"),
+            (10.7, 11.0, "you"),
+            (11.6, 12.1, "here"),
+        ]
+        aligned_cues, aligned_words = align_cues_with_whisper_words(cues, whisper_words)
+        self.assertIsNotNone(aligned_words[0])
+        self.assertEqual(len(aligned_words[0]), 4)
+        self.assertAlmostEqual(aligned_words[0][0][0], 10.2, places=2)
+        self.assertAlmostEqual(aligned_words[0][1][0], 10.7, places=2)
+        # "were" se interpola entre "you" (fin 11.0) y "here" (inicio 11.6).
+        self.assertAlmostEqual(aligned_words[0][2][0], 11.0, places=2)
+        self.assertAlmostEqual(aligned_words[0][2][1], 11.6, places=2)
+        self.assertAlmostEqual(aligned_words[0][3][0], 11.6, places=2)
+        self.assertAlmostEqual(aligned_cues[0][0], 10.2, places=2)
+        # Línea sin coincidencias mantiene respaldo proporcional.
+        self.assertIsNone(aligned_words[1])
+
+    def test_subtract_vocals_with_guide_vocal_level(self) -> None:
+        """Comprueba resta total (0.0) y voz guía parcial (0.2)."""
+        original = torch.tensor([[1.0, 0.8], [0.6, 0.4]])
+        vocals = torch.tensor([[0.5, 0.5], [0.5, 0.2]])
+        no_vocal = subtract_vocals(original, vocals, vocal_level=0.0)
+        self.assertTrue(torch.allclose(no_vocal, original - vocals))
+        guide = subtract_vocals(original, vocals, vocal_level=0.2)
+        self.assertTrue(torch.allclose(guide, original - 0.8 * vocals))
 
     def test_subtract_vocals_removes_voice_from_original(self) -> None:
         """Comprueba que subtract_vocals resta la voz del original y trunca si difiere la longitud."""
@@ -196,7 +284,7 @@ class KaraokeTests(unittest.TestCase):
             self.assertTrue(is_karaoke_already_generated(song_dir))
 
     def test_render_karaoke_video_highlights_words_in_yellow(self) -> None:
-        """Verifica en píxeles que el barrido ASS ilumina palabras en amarillo y deja blanco el resto."""
+        """Verifica fundido de entrada/salida, cuenta atrás en amarillo y barrido amarillo+blanco."""
         with tempfile.TemporaryDirectory() as tmp:
             song_dir = Path(tmp)
             bg_path = song_dir / "bg.png"
@@ -207,7 +295,7 @@ class KaraokeTests(unittest.TestCase):
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-loglevel", "error",
-                    "-f", "lavfi", "-i", "color=c=black:s=1920x1080:d=1",
+                    "-f", "lavfi", "-i", "color=c=#204080:s=1920x1080:d=1",
                     "-frames:v", "1", str(bg_path),
                 ],
                 check=True,
@@ -215,15 +303,18 @@ class KaraokeTests(unittest.TestCase):
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-loglevel", "error",
-                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=5.5",
                     "-ac", "2", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "192k",
                     str(audio_path),
                 ],
                 check=True,
             )
             ass_content = format_ass(
-                [(0.0, 2.0, "HELLO WORLD")],
-                word_timings=[[(0.0, 0.7, "HELLO"), (1.1, 2.0, "WORLD")]],
+                [(3.0, 4.8, "HELLO WORLD"), (5.0, 5.5, "NEXT LINE")],
+                word_timings=[
+                    [(3.0, 3.6, "HELLO"), (4.0, 4.8, "WORLD")],
+                    [(5.0, 5.25, "NEXT"), (5.25, 5.5, "LINE")],
+                ],
             )
             ass_path.write_text(ass_content, encoding="utf-8")
 
@@ -234,26 +325,49 @@ class KaraokeTests(unittest.TestCase):
                 video_path=video_path,
             )
 
-            raw_frame = subprocess.run(
-                [
-                    "ffmpeg", "-v", "error", "-ss", "0.85", "-i", str(video_path),
-                    "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
-                ],
-                capture_output=True,
-                check=True,
-            ).stdout
+            def sample_frame(timestamp_sec: str) -> tuple[int, int, float]:
+                raw_frame = subprocess.run(
+                    [
+                        "ffmpeg", "-v", "error", "-ss", timestamp_sec, "-i", str(video_path),
+                        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+                    ],
+                    capture_output=True,
+                    check=True,
+                ).stdout
+                yellow_count = 0
+                white_count = 0
+                channel_sum = 0
+                step = 30  # Muestreo rápido cada 10 píxeles
+                samples = 0
+                for idx in range(0, len(raw_frame), step):
+                    r, g, b = raw_frame[idx], raw_frame[idx + 1], raw_frame[idx + 2]
+                    channel_sum += r + g + b
+                    samples += 3
+                    if r > 200 and g > 200 and b < 80:
+                        yellow_count += 1
+                    elif r > 220 and g > 220 and b > 220:
+                        white_count += 1
+                mean_rgb = channel_sum / samples if samples else 0.0
+                return yellow_count, white_count, mean_rgb
 
-            yellow_pixels = 0
-            white_pixels = 0
-            for idx in range(0, len(raw_frame), 3):
-                r, g, b = raw_frame[idx], raw_frame[idx + 1], raw_frame[idx + 2]
-                if r > 220 and g > 220 and b < 60:
-                    yellow_pixels += 1
-                elif r > 220 and g > 220 and b > 220:
-                    white_pixels += 1
+            # t=0.0s: inicio del fundido desde negro.
+            _, _, start_mean = sample_frame("0.0")
+            self.assertLess(start_mean, 10.0, f"Expected black fade-in start, got mean={start_mean:.1f}")
 
-            self.assertGreater(yellow_pixels, 200, f"Expected yellow pixels, got {yellow_pixels}")
-            self.assertGreater(white_pixels, 200, f"Expected white pixels, got {white_pixels}")
+            # t=1.6s: fondo ya visible, cuenta atrás amarilla ●  ●  ● y frase blanca anticipada.
+            lead_yellow, lead_white, lead_mean = sample_frame("1.6")
+            self.assertGreater(lead_mean, 40.0, f"Expected visible background after fade-in, got {lead_mean:.1f}")
+            self.assertGreater(lead_yellow, 10, f"Expected countdown yellow dots, got {lead_yellow}")
+            self.assertGreater(lead_white, 20, f"Expected white preview text, got {lead_white}")
+
+            # t=3.8s: HELLO ya cantado (amarillo) y WORLD pendiente (blanco).
+            mid_yellow, mid_white, _ = sample_frame("3.8")
+            self.assertGreater(mid_yellow, 20, f"Expected yellow pixels mid-line, got {mid_yellow}")
+            self.assertGreater(mid_white, 20, f"Expected white pixels mid-line, got {mid_white}")
+
+            # t=5.45s: final del fundido a negro.
+            _, _, end_mean = sample_frame("5.45")
+            self.assertLess(end_mean, 25.0, f"Expected near-black fade-out end, got mean={end_mean:.1f}")
 
     def test_render_karaoke_video_with_special_folder_name(self) -> None:
         """Renderiza un MP4 con fondo.jpg y subtítulos en carpeta con apóstrofe y corchetes."""
@@ -324,6 +438,95 @@ class KaraokeApiTests(unittest.TestCase):
                 self.assertIn("lyrics_sources", data)
                 self.assertEqual(data["lyrics_sources"], ["auto", "lrclib", "whisper"])
         finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_queue_add_remove_and_clear_endpoints(self) -> None:
+        """Valida encolado de directorios en vivo, procesamiento secuencial, borrado y limpieza."""
+        from app import JOB_STATE
+
+        JOB_STATE.clear_finished()
+        server = create_server(host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def post_json(path: str, payload: dict) -> dict:
+            req = Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req) as resp:
+                self.assertEqual(resp.status, 200)
+                return json.loads(resp.read().decode("utf-8"))
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dir1 = Path(tmp) / "lote1"
+                dir2 = Path(tmp) / "lote2"
+                dir1.mkdir()
+                dir2.mkdir()
+                (dir1 / "song1.mp3").write_bytes(b"1")
+                (dir1 / "song2.mp3").write_bytes(b"2")
+                (dir2 / "song3.mp3").write_bytes(b"3")
+
+                bg = Path(tmp) / "fondo.jpg"
+                bg.write_bytes(b"img")
+
+                def fake_karaoke(**kwargs):
+                    time.sleep(0.08)
+                    return "completed"
+
+                with patch("app.run_karaoke_target", side_effect=fake_karaoke):
+                    res1 = post_json(
+                        "/api/queue/add",
+                        {
+                            "mode": "karaoke",
+                            "input_dir": str(dir1),
+                            "background_path": str(bg),
+                            "lyrics_source": "auto",
+                        },
+                    )
+                    self.assertEqual(res1["added"], 2)
+
+                    # Añadir segundo lote mientras la cola sigue activa no debe devolver 409.
+                    res2 = post_json(
+                        "/api/queue/add",
+                        {
+                            "mode": "karaoke",
+                            "input_dir": str(dir2),
+                            "background_path": str(bg),
+                            "lyrics_source": "auto",
+                        },
+                    )
+                    self.assertEqual(res2["added"], 1)
+
+                    # Quitar song3 mientras aún esté en cola (si sigue en_cola).
+                    song3 = next(s for s in res2["status"]["songs"] if s["name"] == "song3.mp3")
+                    if song3["status"] == "en_cola":
+                        rm = post_json("/api/queue/remove", {"id": song3["id"]})
+                        self.assertIn("song3.mp3", rm["message"])
+
+                    # Esperar a que termine la cola.
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        with urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
+                            snap = json.loads(resp.read().decode("utf-8"))
+                        if snap["status"] == "finished":
+                            break
+                        time.sleep(0.05)
+
+                    self.assertEqual(snap["status"], "finished")
+                    self.assertGreaterEqual(snap["completed"], 2)
+
+                    cleared = post_json("/api/queue/clear", {})
+                    self.assertGreaterEqual(cleared["removed"], 2)
+                    self.assertEqual(cleared["status"]["total"], 0)
+        finally:
+            JOB_STATE.clear_finished()
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)

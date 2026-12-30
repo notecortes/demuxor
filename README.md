@@ -16,9 +16,9 @@ Escanea el nivel superior de una carpeta de entrada y, para cada canción, crea 
 
 Para cada canción sigue este orden estricto dentro de su subcarpeta:
 
-1. **Letra sincronizada (`letra.srt` + `letra.ass`)**: busca la letra en **LRCLIB**; si no hay coincidencia o se elige modo local, transcribe con **faster-whisper** siempre en el idioma original de la canción (sin traducir). Además genera `letra.ass` para iluminar progresivamente cada palabra en amarillo conforme se canta.
-2. **Audio sin voz (`instrumental.mp3`)**: usa Demucs `htdemucs` para aislar únicamente la voz y restarla del audio original (`original - vocals`), sin separar todos los instrumentos.
-3. **Videoclip (`karaoke.mp4`)**: genera un vídeo H.264 1920×1080 + AAC usando `instrumental.mp3`, los subtítulos karaoke incrustados (`letra.ass`, palabra a palabra en amarillo) y la imagen fija `fondo.jpg`.
+1. **Audio karaoke (`instrumental.mp3`)**: usa Demucs `htdemucs` para aislar únicamente la voz y restarla del audio original dejando un nivel opcional de **voz guía** (`0%`, `15%` por defecto, `25%`), sin separar todos los instrumentos.
+2. **Letra sincronizada (`letra.srt` + `letra.ass`)**: busca la letra en **LRCLIB** (idioma original, sin traducir) y la **alinea palabra a palabra contra la voz aislada** usando `faster-whisper`; si no hay coincidencia, transcribe en local con `faster-whisper`. `letra.ass` muestra 2 líneas (arriba la frase actual con espera en blanco y barrido amarillo, abajo la siguiente), más una cuenta atrás visual (`●  ●  ●`) antes de entrar tras el inicio o pausas largas (`> 3 s`).
+3. **Videoclip (`karaoke.mp4`)**: genera un vídeo H.264 1920×1080 (24 fps) + AAC usando `instrumental.mp3`, los subtítulos karaoke incrustados (`letra.ass`), la imagen fija `fondo.jpg` y fundido de negro a normal en el primer segundo y de normal a negro en el último segundo.
 
 Características principales:
 
@@ -27,6 +27,7 @@ Características principales:
 - **Procesamiento seguro**: no entra en subcarpetas ya generadas, resuelve colisiones si dos canciones comparten nombre con distinta extensión (por ejemplo `tema_mp3` y `tema_wav`), escribe primero en un archivo temporal y omite canciones ya separadas salvo que se indique lo contrario.
 - **Uso automático de GPU/CPU**: usa CUDA si hay una GPU NVIDIA compatible con al menos 1500 MiB de VRAM libre; en caso contrario cambia automáticamente a CPU para evitar errores de memoria (`OOM`).
 - **Cero Node.js**: el servidor web (`app.py`) solo utiliza la biblioteca estándar de Python y sirve los archivos estáticos de `web/`.
+- **Cola FIFO en vivo**: desde la interfaz web puedes encolar todas las canciones de uno o varios directorios (incluso mientras ya se está procesando una cola) y se irán haciendo en orden automáticamente, pudiendo quitar elementos pendientes o limpiar los finalizados.
 
 ## Estructura del proyecto
 
@@ -83,7 +84,7 @@ Opciones disponibles en CLI:
 Ejemplo con opciones:
 
 ```bash
-./run.sh --karaoke /ruta/a/las/canciones -o /salida -b fondo.jpg --lyrics-source auto --whisper-model small --language es --overwrite
+./run.sh --karaoke /ruta/a/las/canciones -o /salida -b fondo.jpg --lyrics-source auto --vocal-level 0.15 --whisper-model small --language es --overwrite
 ```
 
 ### Ejecutar pruebas

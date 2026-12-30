@@ -74,9 +74,18 @@
         <label class="select-label" for="lyrics-source">
           <span>Origen de letra</span>
           <select id="lyrics-source">
-            <option value="auto" selected>Automático (LRCLIB + Whisper local)</option>
+            <option value="auto" selected>Automático (LRCLIB + Whisper alineado)</option>
             <option value="whisper">Solo Whisper local</option>
             <option value="lrclib">Solo LRCLIB online</option>
+          </select>
+        </label>
+
+        <label class="select-label" for="vocal-level">
+          <span>Voz guía</span>
+          <select id="vocal-level">
+            <option value="0">0% (Sin voz)</option>
+            <option value="0.15" selected>15% (Voz guía suave)</option>
+            <option value="0.25">25% (Voz guía media)</option>
           </select>
         </label>
       </div>
@@ -118,8 +127,9 @@
       </div>
 
       <div class="actions-row">
-        <button id="btn-start" type="button" class="btn btn-primary">Separar canciones</button>
-        <button id="btn-cancel" type="button" class="btn btn-danger" disabled>Cancelar</button>
+        <button id="btn-start" type="button" class="btn btn-primary">Encolar canciones</button>
+        <button id="btn-cancel" type="button" class="btn btn-danger" disabled>Cancelar cola</button>
+        <button id="btn-clear-queue" type="button" class="btn btn-secondary">Limpiar completadas</button>
       </div>
 
       <p id="form-error" class="error-banner" role="alert" hidden></p>
@@ -127,28 +137,30 @@
 
     <section class="panel" aria-label="Progreso y canciones">
       <div class="progress-header">
-        <h2 id="status-title">Estado</h2>
-        <span id="progress-counter" class="counter">0 / 0</span>
+        <h2 id="status-title">Cola de procesamiento</h2>
+        <span id="progress-counter" class="counter">0 / 0 · 0 en cola</span>
       </div>
 
       <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
         <div id="progress-fill" class="progress-fill"></div>
       </div>
 
-      <p id="status-message" class="status-message">Selecciona una carpeta y pulsa «Escanear» o «Separar canciones».</p>
+      <p id="status-message" class="status-message">Selecciona una carpeta y pulsa «Escanear» o «Encolar canciones».</p>
 
       <div class="table-wrapper">
         <table class="songs-table">
           <thead>
             <tr>
               <th>Canción</th>
-              <th>Carpeta / detalle</th>
+              <th>Modo</th>
+              <th>Carpeta / progreso</th>
               <th>Estado</th>
+              <th>Acción</th>
             </tr>
           </thead>
           <tbody id="songs-tbody">
             <tr class="empty-row">
-              <td colspan="3">Sin canciones cargadas todavía.</td>
+              <td colspan="5">Cola vacía. Añade una carpeta o canción arriba.</td>
             </tr>
           </tbody>
         </table>
