@@ -28,6 +28,7 @@ __pycache__/
 *.m3u
 *.mp4
 *.srt
+*.ass
 canciones/
 canciones-sucio/
 carpeta2/

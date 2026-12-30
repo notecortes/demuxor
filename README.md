@@ -16,9 +16,9 @@ Escanea el nivel superior de una carpeta de entrada y, para cada canción, crea 
 
 Para cada canción sigue este orden estricto dentro de su subcarpeta:
 
-1. **Letra sincronizada (`letra.srt`)**: busca la letra en **LRCLIB**; si no hay coincidencia o se elige modo local, transcribe con **faster-whisper** siempre en el idioma original de la canción (sin traducir).
+1. **Letra sincronizada (`letra.srt` + `letra.ass`)**: busca la letra en **LRCLIB**; si no hay coincidencia o se elige modo local, transcribe con **faster-whisper** siempre en el idioma original de la canción (sin traducir). Además genera `letra.ass` para iluminar progresivamente cada palabra en amarillo conforme se canta.
 2. **Audio sin voz (`instrumental.mp3`)**: usa Demucs `htdemucs` para aislar únicamente la voz y restarla del audio original (`original - vocals`), sin separar todos los instrumentos.
-3. **Videoclip (`karaoke.mp4`)**: genera un vídeo H.264 1920×1080 + AAC usando `instrumental.mp3`, los subtítulos incrustados de `letra.srt` y la imagen fija `fondo.jpg`.
+3. **Videoclip (`karaoke.mp4`)**: genera un vídeo H.264 1920×1080 + AAC usando `instrumental.mp3`, los subtítulos karaoke incrustados (`letra.ass`, palabra a palabra en amarillo) y la imagen fija `fondo.jpg`.
 
 Características principales:
 

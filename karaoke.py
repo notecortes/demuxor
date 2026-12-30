@@ -278,6 +278,117 @@ def format_srt(cues: list[tuple[float, float, str]]) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
+def format_ass_timestamp(seconds: float) -> str:
+    """Convierte segundos en formato de marca temporal ASS (H:MM:SS.cc)."""
+    clamped = max(0.0, float(seconds))
+    total_cs = int(round(clamped * 100))
+    hours, remainder = divmod(total_cs, 360_000)
+    minutes, remainder = divmod(remainder, 6_000)
+    secs, cs = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{cs:02d}"
+
+
+def _escape_ass_text(text: str) -> str:
+    """Escapa llaves y barras invertidas para evitar que ASS los interprete como etiquetas."""
+    return (
+        text.replace("\\", "\\\\")
+        .replace("{", "\\{")
+        .replace("}", "\\}")
+        .replace("\r", "")
+        .replace("\n", "\\N")
+    )
+
+
+def estimate_word_timings(
+    start: float, end: float, text: str
+) -> list[tuple[float, float, str]]:
+    """Estima tiempos por palabra proporcionales a su longitud dentro del bloque."""
+    words = [word for word in text.strip().split() if word]
+    if not words:
+        return []
+
+    total_span = max(0.2, float(end) - float(start))
+    char_count = sum(max(1, sum(ch.isalnum() for ch in word)) for word in words)
+    active_span = min(total_span, max(1.2, len(words) * 0.55 + char_count * 0.06))
+    weights = [max(1, sum(ch.isalnum() for ch in word)) for word in words]
+    total_weight = float(sum(weights))
+
+    cursor = float(start)
+    result: list[tuple[float, float, str]] = []
+    for index, (word, weight) in enumerate(zip(words, weights)):
+        if index == len(words) - 1:
+            word_end = float(start) + active_span
+        else:
+            word_end = cursor + active_span * (weight / total_weight)
+        result.append((cursor, max(cursor + 0.05, word_end), word))
+        cursor = word_end
+    return result
+
+
+def build_karaoke_ass_line(
+    start: float,
+    end: float,
+    text: str,
+    words: list[tuple[float, float, str]] | None = None,
+) -> str:
+    """Construye una línea Dialogue ASS con etiquetas \\kf para iluminar cada palabra en amarillo."""
+    word_list = words if words else estimate_word_timings(start, end, text)
+    if not word_list:
+        return _escape_ass_text(text.strip())
+
+    parts: list[str] = []
+    cursor = float(start)
+    for index, (word_start, word_end, word_text) in enumerate(word_list):
+        gap_cs = int(round((float(word_start) - cursor) * 100))
+        if gap_cs > 5:
+            parts.append(f"{{\\k{gap_cs}}}")
+        duration_cs = max(1, int(round((float(word_end) - float(word_start)) * 100)))
+        suffix = " " if index < len(word_list) - 1 else ""
+        parts.append(f"{{\\kf{duration_cs}}}{_escape_ass_text(word_text.strip())}{suffix}")
+        cursor = max(cursor, float(word_end))
+    return "".join(parts)
+
+
+def format_ass(
+    cues: list[tuple[float, float, str]],
+    word_timings: list[list[tuple[float, float, str]] | None] | None = None,
+) -> str:
+    """Formatea bloques y tiempos por palabra como archivo ASS 1920x1080 de karaoke."""
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1920\n"
+        "PlayResY: 1080\n"
+        "ScaledBorderAndShadow: yes\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Karaoke,DejaVu Sans,58,&H0000FFFF,&H00FFFFFF,&H00000000,&H80000000,"
+        "-1,0,0,0,100,100,0,0,1,4,2,2,80,80,70,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    if not cues:
+        return ""
+
+    lines: list[str] = []
+    for index, (start, end, text) in enumerate(cues):
+        words = (
+            word_timings[index]
+            if word_timings is not None and index < len(word_timings)
+            else None
+        )
+        karaoke_text = build_karaoke_ass_line(start, end, text, words=words)
+        lines.append(
+            f"Dialogue: 0,{format_ass_timestamp(start)},{format_ass_timestamp(end)},"
+            f"Karaoke,,0,0,0,,{karaoke_text}"
+        )
+    return header + "\n".join(lines) + "\n"
+
+
 def _http_get_json(url: str) -> Any:
     """Realiza una petición GET JSON con User-Agent de Demuxor."""
     request = Request(url, headers={"User-Agent": LRCLIB_USER_AGENT})
@@ -408,20 +519,22 @@ def load_whisper_model(model_size: str = DEFAULT_WHISPER_MODEL) -> Any:
         return model
 
 
-def transcribe_lyrics_whisper(
+def transcribe_lyrics_whisper_with_words(
     audio_path: Path,
     model_size: str = DEFAULT_WHISPER_MODEL,
     language: str | None = None,
-) -> list[tuple[float, float, str]]:
-    """Transcribe localmente la letra en el idioma original de la canción (sin traducir)."""
+) -> tuple[list[tuple[float, float, str]], list[list[tuple[float, float, str]] | None]]:
+    """Transcribe la letra en idioma original con marcas de tiempo por palabra."""
     model = load_whisper_model(model_size=model_size)
     segments, _ = model.transcribe(
         str(audio_path),
         task="transcribe",
         language=language or None,
         vad_filter=True,
+        word_timestamps=True,
     )
     cues: list[tuple[float, float, str]] = []
+    word_timings: list[list[tuple[float, float, str]] | None] = []
     for segment in segments:
         text = str(segment.text).strip()
         if not text:
@@ -429,18 +542,44 @@ def transcribe_lyrics_whisper(
         start = float(segment.start)
         end = max(start + 0.5, float(segment.end))
         cues.append((start, end, text))
+
+        raw_words = getattr(segment, "words", None) or []
+        parsed_words: list[tuple[float, float, str]] = []
+        for word in raw_words:
+            word_text = str(getattr(word, "word", "")).strip()
+            if not word_text:
+                continue
+            w_start = float(word.start)
+            w_end = max(w_start + 0.05, float(word.end))
+            parsed_words.append((w_start, w_end, word_text))
+        word_timings.append(parsed_words if parsed_words else None)
+    return cues, word_timings
+
+
+def transcribe_lyrics_whisper(
+    audio_path: Path,
+    model_size: str = DEFAULT_WHISPER_MODEL,
+    language: str | None = None,
+) -> list[tuple[float, float, str]]:
+    """Transcribe localmente la letra en el idioma original de la canción (sin traducir)."""
+    cues, _ = transcribe_lyrics_whisper_with_words(
+        audio_path=audio_path,
+        model_size=model_size,
+        language=language,
+    )
     return cues
 
 
-def generate_srt_for_song(
+def generate_subtitles_for_song(
     audio_path: Path,
     srt_path: Path,
+    ass_path: Path | None = None,
     lyrics_source: str = "auto",
     whisper_model: str = DEFAULT_WHISPER_MODEL,
     language: str | None = None,
     name_hint: str | None = None,
 ) -> tuple[str, int]:
-    """Obtiene la letra sincronizada en idioma original y la guarda en srt_path."""
+    """Obtiene la letra sincronizada en idioma original y guarda letra.srt y letra.ass."""
     if lyrics_source not in VALID_LYRICS_SOURCES:
         raise ValueError(
             f"Fuente de letra inválida: {lyrics_source}. Permitidas: {VALID_LYRICS_SOURCES}."
@@ -448,6 +587,7 @@ def generate_srt_for_song(
 
     metadata = extract_song_metadata(audio_path, name_hint=name_hint)
     cues: list[tuple[float, float, str]] = []
+    word_timings: list[list[tuple[float, float, str]] | None] | None = None
     source_used = "ninguna"
 
     if lyrics_source in ("auto", "lrclib"):
@@ -460,7 +600,7 @@ def generate_srt_for_song(
             source_used = "lrclib"
 
     if not cues and lyrics_source in ("auto", "whisper"):
-        cues = transcribe_lyrics_whisper(
+        cues, word_timings = transcribe_lyrics_whisper_with_words(
             audio_path=audio_path,
             model_size=whisper_model,
             language=language,
@@ -470,10 +610,38 @@ def generate_srt_for_song(
 
     srt_content = format_srt(cues)
     srt_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = srt_path.with_name(f"{srt_path.stem}.tmp.srt")
-    temp_path.write_text(srt_content, encoding="utf-8")
-    temp_path.replace(srt_path)
+    temp_srt = srt_path.with_name(f"{srt_path.stem}.tmp.srt")
+    temp_srt.write_text(srt_content, encoding="utf-8")
+    temp_srt.replace(srt_path)
+
+    if ass_path is not None:
+        ass_content = format_ass(cues, word_timings=word_timings)
+        ass_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_ass = ass_path.with_name(f"{ass_path.stem}.tmp.ass")
+        temp_ass.write_text(ass_content, encoding="utf-8")
+        temp_ass.replace(ass_path)
+
     return source_used, len(cues)
+
+
+def generate_srt_for_song(
+    audio_path: Path,
+    srt_path: Path,
+    lyrics_source: str = "auto",
+    whisper_model: str = DEFAULT_WHISPER_MODEL,
+    language: str | None = None,
+    name_hint: str | None = None,
+) -> tuple[str, int]:
+    """Mantiene compatibilidad generando solo letra.srt en idioma original."""
+    return generate_subtitles_for_song(
+        audio_path=audio_path,
+        srt_path=srt_path,
+        ass_path=None,
+        lyrics_source=lyrics_source,
+        whisper_model=whisper_model,
+        language=language,
+        name_hint=name_hint,
+    )
 
 
 def subtract_vocals(
@@ -595,13 +763,18 @@ def render_karaoke_video(
     video_filter = "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080"
     has_subtitles = srt_path.is_file() and bool(srt_path.read_text(encoding="utf-8").strip())
     if has_subtitles:
-        style = (
-            "FontName=DejaVu Sans,FontSize=26,Bold=1,"
-            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
-            "BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=55"
-        )
         # Se usa solo srt_path.name junto con cwd=srt_path.parent para evitar escapes frágiles.
-        video_filter = f"{video_filter},subtitles={srt_path.name}:charenc=UTF-8:force_style='{style}'"
+        if srt_path.suffix.lower() == ".ass":
+            video_filter = f"{video_filter},ass={srt_path.name}"
+        else:
+            style = (
+                "FontName=DejaVu Sans,FontSize=26,Bold=1,"
+                "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
+                "BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=55"
+            )
+            video_filter = (
+                f"{video_filter},subtitles={srt_path.name}:charenc=UTF-8:force_style='{style}'"
+            )
 
     command = [
         "ffmpeg",
@@ -611,7 +784,7 @@ def render_karaoke_video(
         "-loop",
         "1",
         "-framerate",
-        "10",
+        "24",
         "-i",
         str(bg_resolved),
         "-i",
@@ -633,7 +806,7 @@ def render_karaoke_video(
         "-pix_fmt",
         "yuv420p",
         "-r",
-        "10",
+        "24",
         "-c:a",
         "aac",
         "-b:a",
@@ -660,21 +833,24 @@ def render_karaoke_video(
 
 
 def expected_karaoke_files(song_dir: Path) -> list[Path]:
-    """Devuelve los tres archivos generados para cada videoclip karaoke."""
+    """Devuelve los cuatro archivos generados para cada videoclip karaoke."""
     return [
         song_dir / "letra.srt",
+        song_dir / "letra.ass",
         song_dir / "instrumental.mp3",
         song_dir / "karaoke.mp4",
     ]
 
 
 def is_karaoke_already_generated(song_dir: Path) -> bool:
-    """Comprueba si la canción ya tiene letra.srt, instrumental.mp3 y karaoke.mp4."""
+    """Comprueba si la canción ya tiene letra.srt, letra.ass, instrumental.mp3 y karaoke.mp4."""
     srt_path = song_dir / "letra.srt"
+    ass_path = song_dir / "letra.ass"
     instrumental_path = song_dir / "instrumental.mp3"
     video_path = song_dir / "karaoke.mp4"
     return (
         srt_path.is_file()
+        and ass_path.is_file()
         and instrumental_path.is_file()
         and instrumental_path.stat().st_size > 0
         and video_path.is_file()
@@ -768,17 +944,18 @@ def process_karaoke_directory(
         try:
             song_dir.mkdir(parents=True, exist_ok=True)
             srt_path = song_dir / "letra.srt"
+            ass_path = song_dir / "letra.ass"
             instrumental_path = song_dir / "instrumental.mp3"
             video_path = song_dir / "karaoke.mp4"
 
-            # Paso 1: Obtener letra sincronizada en idioma original y guardarla en letra.srt.
+            # Paso 1: Obtener letra sincronizada en idioma original (.srt y .ass karaoke).
             _emit(
                 on_event,
                 {
                     "type": "song_step",
                     "index": index,
                     "name": target_name,
-                    "step": "1/3 Obteniendo letra (.srt)",
+                    "step": "1/3 Obteniendo letra (.srt y .ass)",
                 },
             )
 
@@ -791,9 +968,10 @@ def process_karaoke_directory(
                     if (stem_dir / name).is_file()
                 ]
                 lyric_audio = voice_path if voice_path.is_file() else non_vocal_paths[0]
-                source_used, cue_count = generate_srt_for_song(
+                source_used, cue_count = generate_subtitles_for_song(
                     audio_path=lyric_audio,
                     srt_path=srt_path,
+                    ass_path=ass_path,
                     lyrics_source=lyrics_source,
                     whisper_model=whisper_model,
                     language=language,
@@ -817,9 +995,10 @@ def process_karaoke_directory(
                 )
             else:
                 audio_path = Path(target["audio_path"])
-                source_used, cue_count = generate_srt_for_song(
+                source_used, cue_count = generate_subtitles_for_song(
                     audio_path=audio_path,
                     srt_path=srt_path,
+                    ass_path=ass_path,
                     lyrics_source=lyrics_source,
                     whisper_model=whisper_model,
                     language=language,
@@ -855,7 +1034,7 @@ def process_karaoke_directory(
                     bitrate=bitrate,
                 )
 
-            # Paso 3: Generar el único videoclip MP4 con audio sin voces, SRT y fondo fijo.
+            # Paso 3: Generar el único videoclip MP4 con audio sin voces, ASS amarillo y fondo fijo.
             _emit(
                 on_event,
                 {
@@ -868,7 +1047,7 @@ def process_karaoke_directory(
             render_karaoke_video(
                 background_path=resolved_bg,
                 instrumental_path=instrumental_path,
-                srt_path=srt_path,
+                srt_path=ass_path,
                 video_path=video_path,
             )
 

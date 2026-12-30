@@ -18,6 +18,8 @@ from app import create_server
 from karaoke import (
     DEFAULT_BACKGROUND,
     _pick_best_lrclib_candidate,
+    format_ass,
+    format_ass_timestamp,
     format_srt,
     format_srt_timestamp,
     is_karaoke_already_generated,
@@ -134,8 +136,19 @@ class KaraokeTests(unittest.TestCase):
             task="transcribe",
             language=None,
             vad_filter=True,
+            word_timestamps=True,
         )
         self.assertEqual(cues, [(1.0, 3.2, "Hello world")])
+
+    def test_format_ass_timestamp_and_karaoke_sweep(self) -> None:
+        """Comprueba formato ASS, colores amarillo/blanco, etiquetas \\kf y escape de llaves."""
+        self.assertEqual(format_ass_timestamp(0.0), "0:00:00.00")
+        self.assertEqual(format_ass_timestamp(65.43), "0:01:05.43")
+        ass_text = format_ass([(1.0, 3.0, "Hello {world}")])
+        self.assertIn("&H0000FFFF", ass_text)
+        self.assertIn("&H00FFFFFF", ass_text)
+        self.assertIn(r"{\kf", ass_text)
+        self.assertIn(r"\{world\}", ass_text)
 
     def test_subtract_vocals_removes_voice_from_original(self) -> None:
         """Comprueba que subtract_vocals resta la voz del original y trunca si difiere la longitud."""
@@ -176,10 +189,71 @@ class KaraokeTests(unittest.TestCase):
 
             (song_dir / "letra.srt").write_text("", encoding="utf-8")
             (song_dir / "instrumental.mp3").write_bytes(b"mp3")
+            (song_dir / "karaoke.mp4").write_bytes(b"mp4")
             self.assertFalse(is_karaoke_already_generated(song_dir))
 
-            (song_dir / "karaoke.mp4").write_bytes(b"mp4")
+            (song_dir / "letra.ass").write_text("", encoding="utf-8")
             self.assertTrue(is_karaoke_already_generated(song_dir))
+
+    def test_render_karaoke_video_highlights_words_in_yellow(self) -> None:
+        """Verifica en píxeles que el barrido ASS ilumina palabras en amarillo y deja blanco el resto."""
+        with tempfile.TemporaryDirectory() as tmp:
+            song_dir = Path(tmp)
+            bg_path = song_dir / "bg.png"
+            audio_path = song_dir / "instrumental.mp3"
+            ass_path = song_dir / "letra.ass"
+            video_path = song_dir / "karaoke.mp4"
+
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=1920x1080:d=1",
+                    "-frames:v", "1", str(bg_path),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-ac", "2", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "192k",
+                    str(audio_path),
+                ],
+                check=True,
+            )
+            ass_content = format_ass(
+                [(0.0, 2.0, "HELLO WORLD")],
+                word_timings=[[(0.0, 0.7, "HELLO"), (1.1, 2.0, "WORLD")]],
+            )
+            ass_path.write_text(ass_content, encoding="utf-8")
+
+            render_karaoke_video(
+                background_path=bg_path,
+                instrumental_path=audio_path,
+                srt_path=ass_path,
+                video_path=video_path,
+            )
+
+            raw_frame = subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-ss", "0.85", "-i", str(video_path),
+                    "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+                ],
+                capture_output=True,
+                check=True,
+            ).stdout
+
+            yellow_pixels = 0
+            white_pixels = 0
+            for idx in range(0, len(raw_frame), 3):
+                r, g, b = raw_frame[idx], raw_frame[idx + 1], raw_frame[idx + 2]
+                if r > 220 and g > 220 and b < 60:
+                    yellow_pixels += 1
+                elif r > 220 and g > 220 and b > 220:
+                    white_pixels += 1
+
+            self.assertGreater(yellow_pixels, 200, f"Expected yellow pixels, got {yellow_pixels}")
+            self.assertGreater(white_pixels, 200, f"Expected white pixels, got {white_pixels}")
 
     def test_render_karaoke_video_with_special_folder_name(self) -> None:
         """Renderiza un MP4 con fondo.jpg y subtítulos en carpeta con apóstrofe y corchetes."""
