@@ -40,6 +40,7 @@ from separator import (
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
+UPLOADS_DIR = BASE_DIR / "uploads"
 STATIC_FILES = {
     "/": "index.html",
     "/index.html": "index.html",
@@ -48,7 +49,19 @@ STATIC_FILES = {
 }
 MAX_LOG_LINES = 250
 MAX_REQUEST_BYTES = 1024 * 1024
+MAX_UPLOAD_BYTES = 300 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 64 * 1024
 FINISHED_STATUSES = {"completada", "omitida", "error", "cancelada"}
+
+
+def _sanitize_upload_filename(raw_name: str) -> str:
+    """Limpia el nombre de archivo subido y valida que sea un formato de audio permitido."""
+    clean_name = Path(raw_name.strip()).name
+    if not clean_name or clean_name in (".", "..") or clean_name.startswith("."):
+        raise ValueError("Nombre de archivo inválido.")
+    if Path(clean_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+        raise ValueError(f"Formato de audio no compatible: {clean_name}")
+    return clean_name
 
 
 class JobState:
@@ -726,12 +739,139 @@ class DemuxorHandler(BaseHTTPRequestHandler):
 
         self._send_json({"error": "Ruta no encontrada."}, status=HTTPStatus.NOT_FOUND)
 
+    def _handle_upload_enqueue(self, params: dict[str, list[str]]) -> None:
+        """Recibe un archivo de audio en streaming, lo guarda en uploads/ y lo encola."""
+        raw_filename = params.get("filename", [""])[0]
+        try:
+            safe_name = _sanitize_upload_filename(raw_filename)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        mode = params.get("mode", ["stems"])[0].strip()
+        output_dir = params.get("output_dir", [""])[0].strip()
+        include_guitar = params.get("include_guitar", ["1"])[0] == "1"
+        bitrate = params.get("bitrate", ["320k"])[0].strip()
+        skip_existing = params.get("skip_existing", ["1"])[0] == "1"
+        background_path = params.get("background_path", [str(DEFAULT_BACKGROUND)])[0].strip()
+        lyrics_source = params.get("lyrics_source", ["auto"])[0].strip()
+        try:
+            vocal_level = float(params.get("vocal_level", [str(DEFAULT_VOCAL_LEVEL)])[0])
+        except (ValueError, TypeError):
+            self._send_json(
+                {"error": "Nivel de voz guía inválido. Usa un número entre 0.0 y 0.5."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        if mode not in ("stems", "karaoke"):
+            self._send_json(
+                {"error": "Modo inválido. Usa 'stems' o 'karaoke'."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        if bitrate not in VALID_BITRATES:
+            self._send_json(
+                {"error": f"Bitrate inválido. Usa uno de: {', '.join(VALID_BITRATES)}."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        if mode == "karaoke":
+            if lyrics_source not in VALID_LYRICS_SOURCES:
+                self._send_json(
+                    {"error": f"Origen de letra inválido. Usa uno de: {', '.join(VALID_LYRICS_SOURCES)}."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            resolved_bg = Path(background_path).expanduser().resolve()
+            if not resolved_bg.is_file():
+                self._send_json(
+                    {"error": f"No se encontró la imagen de fondo: {resolved_bg}"},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            background_path = str(resolved_bg)
+            if vocal_level < 0.0 or vocal_level > 0.5:
+                self._send_json(
+                    {"error": "Nivel de voz guía inválido. Usa un valor entre 0.0 y 0.5."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(
+                {"error": "Cabecera Content-Length inválida."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        if content_length <= 0 or content_length > MAX_UPLOAD_BYTES:
+            self._send_json(
+                {"error": "Tamaño de archivo fuera de rango (máximo 300 MB)."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        saved_path = UPLOADS_DIR / safe_name
+        temp_path = UPLOADS_DIR / f"{safe_name}.tmp"
+        remaining = content_length
+        try:
+            with temp_path.open("wb") as handle:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(UPLOAD_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+            if remaining != 0:
+                raise ValueError("La carga del archivo quedó incompleta.")
+            temp_path.replace(saved_path)
+        except (OSError, ValueError) as exc:
+            if temp_path.exists():
+                temp_path.unlink()
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        resolved_output = str(Path(output_dir).expanduser().resolve()) if output_dir else ""
+        try:
+            added, duplicates, message = JOB_STATE.enqueue(
+                input_dir=str(saved_path),
+                output_dir=resolved_output,
+                include_guitar=include_guitar,
+                bitrate=bitrate,
+                skip_existing=skip_existing,
+                mode=mode,
+                background_path=background_path,
+                lyrics_source=lyrics_source,
+                vocal_level=vocal_level,
+            )
+        except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        self._send_json(
+            {
+                "added": added,
+                "duplicates": duplicates,
+                "saved_path": str(saved_path),
+                "message": message,
+                "status": JOB_STATE.snapshot(),
+            }
+        )
+
     def do_POST(self) -> None:
         """Enruta peticiones POST para gestionar la cola y cancelaciones."""
-        route = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        route = parsed.path
 
         if route in ("/api/start", "/api/queue/add"):
             self._handle_enqueue()
+            return
+
+        if route == "/api/queue/upload":
+            self._handle_upload_enqueue(parse_qs(parsed.query))
             return
 
         if route == "/api/queue/remove":

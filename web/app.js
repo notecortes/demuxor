@@ -502,12 +502,114 @@ function selectCurrentFolder() {
 }
 
 /**
+ * Sube uno o varios archivos soltados al servidor y los añade directamente a la cola.
+ * @param {FileList | File[]} fileList - Archivos seleccionados o arrastrados.
+ */
+async function uploadAndEnqueueFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) {
+    return;
+  }
+
+  showFormError("");
+  elements.dropZone.classList.add("drop-zone-busy");
+  const errors = [];
+  let totalAdded = 0;
+
+  try {
+    const mode = getSelectedMode();
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      elements.statusMessage.textContent =
+        `Subiendo y encolando (${i + 1}/${files.length}): ${file.name}...`;
+
+      const params = new URLSearchParams({
+        filename: file.name,
+        mode,
+        output_dir: elements.outputDir.value.trim(),
+        include_guitar: elements.includeGuitar.checked ? "1" : "0",
+        bitrate: elements.bitrate.value,
+        skip_existing: elements.skipExisting.checked ? "1" : "0",
+        background_path: elements.backgroundPath.value.trim(),
+        lyrics_source: elements.lyricsSource.value,
+        vocal_level: elements.vocalLevel.value,
+      });
+
+      try {
+        const result = await apiRequest(`/api/queue/upload?${params.toString()}`, {
+          method: "POST",
+          body: file,
+        });
+        totalAdded += result.added || 0;
+        updateJobUI(result.status);
+        startPolling();
+      } catch (error) {
+        errors.push(`${file.name}: ${error.message}`);
+      }
+    }
+
+    if (totalAdded > 0) {
+      elements.statusMessage.textContent = `Añadidas ${totalAdded} canciones a la cola.`;
+    }
+    if (errors.length) {
+      showFormError(errors.join(" | "));
+    }
+  } finally {
+    elements.dropZone.classList.remove("drop-zone-busy");
+    elements.dropFileInput.value = "";
+  }
+}
+
+/**
+ * Configura los eventos de arrastrar/soltar y clic en la zona de carga rápida.
+ */
+function setupDropZone() {
+  const zone = elements.dropZone;
+  const fileInput = elements.dropFileInput;
+
+  const activate = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    zone.classList.add("drop-zone-active");
+  };
+  const deactivate = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    zone.classList.remove("drop-zone-active");
+  };
+
+  zone.addEventListener("dragenter", activate);
+  zone.addEventListener("dragover", activate);
+  zone.addEventListener("dragleave", deactivate);
+  zone.addEventListener("drop", (event) => {
+    deactivate(event);
+    if (event.dataTransfer && event.dataTransfer.files) {
+      uploadAndEnqueueFiles(event.dataTransfer.files);
+    }
+  });
+  zone.addEventListener("click", () => fileInput.click());
+  zone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      fileInput.click();
+    }
+  });
+  fileInput.addEventListener("change", () => {
+    if (fileInput.files && fileInput.files.length) {
+      uploadAndEnqueueFiles(fileInput.files);
+    }
+  });
+}
+
+/**
  * Enlaza referencias del DOM, registra eventos e inicializa el estado de la página.
  */
 function initApp() {
   elements.deviceBadge = document.getElementById("device-badge");
   elements.inputDir = document.getElementById("input-dir");
   elements.inputDirLabel = document.getElementById("input-dir-label");
+  elements.dropZone = document.getElementById("drop-zone");
+  elements.dropFileInput = document.getElementById("drop-file-input");
   elements.outputDir = document.getElementById("output-dir");
   elements.includeGuitar = document.getElementById("include-guitar");
   elements.guitarOptionLabel = document.getElementById("guitar-option-label");
@@ -565,6 +667,7 @@ function initApp() {
   elements.btnModalClose.addEventListener("click", () => elements.folderDialog.close());
   elements.btnModalSelect.addEventListener("click", selectCurrentFolder);
 
+  setupDropZone();
   syncModeUI();
   syncGuitarChip();
   loadSystemInfo();

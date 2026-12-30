@@ -27,7 +27,7 @@ Características principales:
 - **Procesamiento seguro**: no entra en subcarpetas ya generadas, resuelve colisiones si dos canciones comparten nombre con distinta extensión (por ejemplo `tema_mp3` y `tema_wav`), escribe primero en un archivo temporal y omite canciones ya separadas salvo que se indique lo contrario.
 - **Uso automático de GPU/CPU**: usa CUDA si hay una GPU NVIDIA compatible con al menos 1500 MiB de VRAM libre; en caso contrario cambia automáticamente a CPU para evitar errores de memoria (`OOM`).
 - **Cero Node.js**: el servidor web (`app.py`) solo utiliza la biblioteca estándar de Python y sirve los archivos estáticos de `web/`.
-- **Cola FIFO en vivo**: desde la interfaz web puedes encolar todas las canciones de uno o varios directorios (incluso mientras ya se está procesando una cola) y se irán haciendo en orden automáticamente, pudiendo quitar elementos pendientes o limpiar los finalizados.
+- **Cola FIFO en vivo y zona de arrastrar/soltar**: desde la interfaz web puedes arrastrar y soltar canciones directamente (sin buscar carpeta) o encolar todas las canciones de uno o varios directorios (incluso mientras ya se está procesando una cola) y se irán haciendo en orden automáticamente, pudiendo quitar elementos pendientes o limpiar los finalizados.
 
 ## Estructura del proyecto
 

@@ -171,6 +171,47 @@ button:focus-visible {
   accent-color: var(--accent);
 }
 
+.drop-zone {
+  margin-bottom: 16px;
+  padding: 20px 16px;
+  border: 2px dashed var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.drop-zone:hover,
+.drop-zone:focus-visible {
+  border-color: var(--accent);
+  background: rgba(76, 141, 255, 0.08);
+  outline: none;
+}
+
+.drop-zone-active {
+  border-color: var(--success);
+  background: rgba(52, 195, 143, 0.12);
+}
+
+.drop-zone-busy {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.drop-zone-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.drop-zone-sub {
+  margin: 4px 0 0;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
 .karaoke-options {
   margin-bottom: 14px;
   padding: 12px 14px;

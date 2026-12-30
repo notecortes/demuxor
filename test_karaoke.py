@@ -11,6 +11,8 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import torch
@@ -525,6 +527,72 @@ class KaraokeApiTests(unittest.TestCase):
                     cleared = post_json("/api/queue/clear", {})
                     self.assertGreaterEqual(cleared["removed"], 2)
                     self.assertEqual(cleared["status"]["total"], 0)
+        finally:
+            JOB_STATE.clear_finished()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_upload_endpoint_enqueues_dropped_song(self) -> None:
+        """Valida subida directa en streaming (POST /api/queue/upload) y rechazo de no-audio."""
+        from app import JOB_STATE
+
+        JOB_STATE.clear_finished()
+        server = create_server(host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                uploads_dir = Path(tmp) / "uploads"
+                bg = Path(tmp) / "fondo.jpg"
+                bg.write_bytes(b"img")
+                sample_bytes = b"FAKE_MP3_PAYLOAD_12345"
+
+                with patch("app.UPLOADS_DIR", uploads_dir), patch(
+                    "app.run_karaoke_target", return_value="completed"
+                ):
+                    params = urlencode(
+                        {
+                            "filename": "Canción Prueba (Grupo).mp3",
+                            "mode": "karaoke",
+                            "background_path": str(bg),
+                            "lyrics_source": "auto",
+                            "vocal_level": "0.15",
+                        }
+                    )
+                    req = Request(
+                        f"http://127.0.0.1:{port}/api/queue/upload?{params}",
+                        data=sample_bytes,
+                        headers={"Content-Type": "application/octet-stream"},
+                        method="POST",
+                    )
+                    with urlopen(req) as resp:
+                        self.assertEqual(resp.status, 200)
+                        data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(data["added"], 1)
+                    saved = Path(data["saved_path"])
+                    self.assertEqual(saved.read_bytes(), sample_bytes)
+
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        with urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
+                            snap = json.loads(resp.read().decode("utf-8"))
+                        if snap["status"] == "finished":
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(snap["completed"], 1)
+
+                    bad_params = urlencode({"filename": "notas.txt", "mode": "stems"})
+                    bad_req = Request(
+                        f"http://127.0.0.1:{port}/api/queue/upload?{bad_params}",
+                        data=b"texto",
+                        method="POST",
+                    )
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(bad_req)
+                    self.assertEqual(ctx.exception.code, 400)
         finally:
             JOB_STATE.clear_finished()
             server.shutdown()

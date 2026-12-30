@@ -28,6 +28,18 @@
         </label>
       </div>
 
+      <div id="drop-zone" class="drop-zone" role="button" tabindex="0" aria-label="Soltar canciones para procesar">
+        <p class="drop-zone-title">Arrastra y suelta aquí una o varias canciones</p>
+        <p class="drop-zone-sub">o haz clic para elegir archivos (.mp3, .wav, .flac, .m4a...) — se encolan directo sin buscar carpeta</p>
+        <input
+          id="drop-file-input"
+          type="file"
+          multiple
+          accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.wma,.aiff,.aif,audio/*"
+          hidden
+        >
+      </div>
+
       <div class="field-group">
         <label id="input-dir-label" for="input-dir">Carpeta de canciones (entrada)</label>
         <div class="input-row">
